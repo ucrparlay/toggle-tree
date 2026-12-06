@@ -92,15 +92,16 @@ struct alignas(4096) Deque {
     }
 };
 
-struct Scheduler {
+struct alignas (4096) Scheduler {
     using DQ = internal::Deque<uint8_t, uint16_t, 256>;
+    uint8_t padding[2048];
     std::vector<DQ> deques;
     std::vector<std::thread> spawned_threads;
-    alignas (64) std::atomic<uint32_t> wait_flag;
-    alignas (64) std::atomic<uint64_t> num_awake;
-    alignas (64) std::atomic<uint64_t> num_exits;
-    alignas (64) std::atomic<bool> finished_flag;
-    alignas (64) uint64_t num_threads;
+    alignas (128) std::atomic<uint32_t> wait_flag;
+    alignas (128) std::atomic<uint64_t> num_awake;
+    alignas (128) std::atomic<uint64_t> num_exits;
+    alignas (128) std::atomic<bool> finished_flag;
+    alignas (128) uint64_t num_threads;
     inline static thread_local uint64_t thread_id = UINT64_MAX;
     inline static thread_local uint64_t dice = UINT64_MAX;
 
@@ -131,7 +132,6 @@ struct Scheduler {
         for (uint64_t tid = 1; tid < num_threads; tid++) {
             spawned_threads.emplace_back([&, tid]() {
                 thread_id = tid; dice = tid;
-                go_sleep();
                 auto start_time = std::chrono::steady_clock::now(); bool had_job = false;
                 for (uint64_t i = 0; !finished_flag.load(std::memory_order_relaxed); i++) {
                     auto [job, empty] = deques[roll_dice()].pop_top();
