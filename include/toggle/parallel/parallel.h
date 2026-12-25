@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdint>
+#include <utility>
 #if defined(TOGGLE_TREE_USE_PARLAY)
     #include <parlay/parallel.h>
 #else
@@ -18,12 +19,12 @@ namespace toggle {
     inline uint64_t num_workers() noexcept { return internal::get_scheduler().num_threads; }
     inline uint64_t worker_id() noexcept { return internal::Scheduler::thread_id; }
     template <class F>
-    void parallel_for(uint64_t start, uint64_t end, F&& f, uint64_t granularity) noexcept {
+    inline void parallel_for(uint64_t start, uint64_t end, F&& f, uint64_t granularity) noexcept {
         internal::get_scheduler().parallel_for(start, end, f, granularity, 1);
     }
     template <class LF, class RF>
-    void parallel_do(LF&& lf, RF&& rf) noexcept {
-        internal::get_scheduler().parallel_do(lf, rf);
+    inline void parallel_do(LF&& lf, RF&& rf) noexcept {
+        internal::Scheduler::parallel_do(std::forward<LF>(lf), std::forward<RF>(rf));
     }
 #endif
 

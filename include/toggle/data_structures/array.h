@@ -77,14 +77,7 @@ struct Pool {
 };
 
 extern inline Pool& internal_get_pool() noexcept { static Pool pool; return pool; }
-extern inline Pool& get_pool() noexcept {
-    static thread_local Pool* pool = []() noexcept {
-        Pool* p = &internal_get_pool();
-        if (toggle::worker_id() >= toggle::num_workers()) std::abort();
-        return p;
-    }();
-    return *pool;
-}
+extern inline Pool& get_pool() noexcept { static thread_local Pool* const pool = &internal_get_pool(); return *pool; }
 
 } // namespace internal
 
@@ -158,7 +151,7 @@ struct Array {
 
     template <int Write = 1>
     void prefetch([[maybe_unused]] uint64_t i) noexcept {
-        #ifndef TOGGLE_TREE_WEAK_MEMORY
+        #ifndef TOGGLE_TREE_STD_FALLBACK
             __builtin_prefetch(data_ + i, Write, 1);
         #endif
     }

@@ -50,7 +50,7 @@ struct IndexSet {
         return true;
     }
     void prefetch([[maybe_unused]] uint64_t index) noexcept {
-        #ifndef TOGGLE_TREE_WEAK_MEMORY
+        #ifndef TOGGLE_TREE_STD_FALLBACK
             __builtin_prefetch(toggle[0].data_ + word_id(0, index), 1, 1);
         #endif
     }

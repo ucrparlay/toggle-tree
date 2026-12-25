@@ -9,6 +9,13 @@ NUM_ROUNDS=5
 # Compiler and flags
 CXX=g++
 CXXFLAGS=(-O3 -std=c++20 -pthread -march=native -Wall)
+if [[ "$(uname -m)" == "x86_64" ]]; then
+    if "${CXX}" --version | grep -qi clang; then
+        CXXFLAGS+=(-mbranches-within-32B-boundaries)
+    else
+        CXXFLAGS+=(-Wa,-mbranches-within-32B-boundaries)
+    fi
+fi
 
 # Commented out by default. Configure it for using parlaylib scheduler.
 # PARLAY_DIR=../parlaylib/include

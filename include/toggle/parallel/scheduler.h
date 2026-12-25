@@ -23,8 +23,10 @@ struct Job {
 
 template <class F>
 struct JobImpl : Job {
-    F& f;
-    JobImpl(F& _f) : f(_f) { }
+    static constexpr bool inlined = sizeof(std::remove_reference_t<F>) <= 40 && std::is_nothrow_move_constructible_v<F>;
+    using Stored = std::conditional_t<inlined, F, F&>;
+    Stored f;
+    JobImpl(F&& _f) : f(static_cast<Stored&&>(_f)) { }
     void execute() override { f(); done.store(true, std::memory_order_release); }
 };
 
@@ -34,66 +36,109 @@ struct alignas(4096) Deque {
     static_assert(std::is_integral_v<DT> && std::is_unsigned_v<DT>);
     static_assert(std::numeric_limits<DT>::digits == 2 * std::numeric_limits<ST>::digits);
     static_assert(Capacity >= 3 && Capacity <= (DT(1) << std::numeric_limits<ST>::digits));
+    static_assert(std::atomic<ST>::is_always_lock_free && std::atomic<DT>::is_always_lock_free);
 
-    struct alignas(16) PJob { std::atomic<Job*> job; };
-    alignas(16) std::array<PJob, Capacity> deq;
-    alignas(16) std::atomic<DT> pos;
+    struct Half { std::atomic<ST> head, tail; };
+    union Pos { std::atomic<DT> word; Half half; };
 
-    Deque(): pos(0) { for (PJob& x : deq) x.job.store(nullptr, std::memory_order_relaxed); }
+    alignas(4096) Pos pos{0};
+    alignas(4096) std::array<std::atomic<Job*>, Capacity> deq;
+
+    Deque() { for (std::atomic<Job*>& x : deq) x.store(nullptr, std::memory_order_relaxed); }
     static constexpr int offset = std::numeric_limits<ST>::digits;
     static constexpr DT l = (DT(1) << std::numeric_limits<ST>::digits);
     static constexpr ST physic(ST logic) noexcept { if constexpr (Capacity == (DT(1) << std::numeric_limits<ST>::digits)) { return logic; } else { return logic % Capacity; }}
     static constexpr ST head(DT p) noexcept { return physic(ST(p)); }
     static constexpr ST tail(DT p) noexcept { return physic(ST(p >> offset)); }
-    static constexpr ST length(DT p) noexcept { return physic(ST(p >> offset) - ST(p)); }
+    static constexpr ST length(DT p) noexcept { return ST(p >> offset) - ST(p); }
 
     std::pair<bool, bool> push_bottom(Job* job) noexcept {
-        DT p = pos.load(std::memory_order_relaxed);
-        if (length(p) == Capacity - 1) return {false, false};
-        ST target = (length(p) == 0) ? tail(p) : tail(p - l);
-        if (deq[target].job.load(std::memory_order_relaxed) != nullptr) { return {false, false}; }
-        deq[target].job.store(job, std::memory_order_relaxed);
-        #ifdef TOGGLE_TREE_WEAK_MEMORY
-            pos.fetch_add((length(p) == 0) ? 2*l : l, std::memory_order_release);
+        #ifdef TOGGLE_TREE_STD_FALLBACK
+            DT p = pos.word.load(std::memory_order_relaxed);
+            ST pos_length = length(p);
+            if (pos_length == Capacity - 1) return {false, false};
+            ST target = (pos_length == 0) ? tail(p) : tail(p - l);
+            if (deq[target].load(std::memory_order_relaxed) != nullptr) { return {false, false}; }
+            deq[target].store(job, std::memory_order_relaxed);
+            pos.word.fetch_add((pos_length == 0) ? 2*l : l, std::memory_order_release);
+            return {true, pos_length <= 1};
         #else
-            ST* tail_address = reinterpret_cast<ST*>(reinterpret_cast<unsigned char*>(&pos) + sizeof(ST));
-            ST next_tail = ST(ST(p >> offset) + ((length(p) == 0) ? 2 : 1));
-            if constexpr (sizeof(ST) == 1) {
-                asm volatile("mov{b %[tail], (%[address]) | BYTE PTR [%[address]], %[tail]}" : : [tail] "q"(next_tail), [address] "r"(tail_address) : "memory");
-            }
-            else if constexpr (sizeof(ST) == 2) {
-                asm volatile("mov{w %[tail], (%[address]) | WORD PTR [%[address]], %[tail]}" : : [tail] "r"(next_tail), [address] "r"(tail_address) : "memory");
-            }
-            else if constexpr (sizeof(ST) == 4) {
-                asm volatile("mov{l %[tail], (%[address]) | DWORD PTR [%[address]], %[tail]}": : [tail] "r"(next_tail), [address] "r"(tail_address) : "memory");
-            }
-            else { static_assert(sizeof(ST) == 1 || sizeof(ST) == 2 || sizeof(ST) == 4); }
+            ST pos_head = pos.half.head.load(std::memory_order_relaxed);
+            ST pos_tail = pos.half.tail.load(std::memory_order_relaxed);
+            ST pos_length = pos_tail - pos_head;
+            if (pos_length == Capacity - 1) return {false, false};
+            ST target = (pos_length == 0) ? physic(pos_tail) : physic(pos_tail - 1);
+            if (deq[target].load(std::memory_order_relaxed) != nullptr) { return {false, false}; }
+            deq[target].store(job, std::memory_order_relaxed);
+            ST advance = (pos_length == 0) ? 2 : 1;
+            pos_tail += advance;
+            pos.half.tail.store(pos_tail, std::memory_order_release);
+            return {true, pos_length <= 1};
         #endif
-        return {true, (length(p) <= 1)};
     }
 
     bool pop_bottom() noexcept {
-        DT p = pos.load(std::memory_order_relaxed);
-        if (length(p) <= 1) return false;
-        p = pos.fetch_sub(l, std::memory_order_relaxed);
-        if (length(p) == 1) return false;
-        deq[tail(p - 2*l)].job.store(nullptr, std::memory_order_relaxed);
-        return true;
+        #ifdef TOGGLE_TREE_STD_FALLBACK
+            DT p = pos.word.load(std::memory_order_relaxed);
+            if (length(p) <= 1) return false;
+            p = pos.word.fetch_sub(l, std::memory_order_relaxed);
+            if (length(p) == 1) return false;
+            deq[tail(p - 2*l)].store(nullptr, std::memory_order_relaxed);
+            return true;
+        #else
+            ST pos_head = pos.half.head.load(std::memory_order_relaxed);
+            ST pos_tail = pos.half.tail.load(std::memory_order_relaxed);
+            if (ST(pos_tail - pos_head) <= 1) return false;
+            pos_tail -= 1;
+            #ifdef __x86_64__
+                pos.half.tail.store(pos_tail, std::memory_order_release);
+                asm volatile("lock orq $0, (%%rsp)" ::: "memory", "cc");
+                pos_head = pos.half.head.load(std::memory_order_relaxed);
+            #else
+                pos.half.tail.store(pos_tail, std::memory_order_seq_cst);
+                pos_head = pos.half.head.load(std::memory_order_seq_cst);
+            #endif
+            if (ST(pos_tail - pos_head) == 0) return false;
+            deq[physic(pos_tail - 1)].store(nullptr, std::memory_order_relaxed);
+            return true;
+        #endif
     }
 
     std::pair<Job*, bool> pop_top() noexcept {
-        DT p = pos.load(std::memory_order_relaxed);
-        if (length(p) <= 1) return {nullptr, true};
-        DT next = DT(((p >> offset) << offset) | ST(ST(p) + 1));
-        if (!pos.compare_exchange_strong(p, next, std::memory_order_acquire, std::memory_order_relaxed)) return {nullptr, length(p) <= 1};
-        Job* job = deq[head(p)].job.load(std::memory_order_relaxed);
-        deq[head(p)].job.store(nullptr, std::memory_order_relaxed);
-        return {job, length(p) == 2};
+        #ifdef TOGGLE_TREE_STD_FALLBACK
+            DT p = pos.word.load(std::memory_order_relaxed);
+            if (length(p) <= 1) return {nullptr, true};
+            DT next = DT(((p >> offset) << offset) | ST(ST(p) + 1));
+            if (!pos.word.compare_exchange_strong(p, next, std::memory_order_acquire, std::memory_order_relaxed)) return {nullptr, length(p) <= 1};
+            Job* job = deq[head(p)].load(std::memory_order_relaxed);
+            deq[head(p)].store(nullptr, std::memory_order_relaxed);
+            return {job, length(p) == 2};
+        #else
+            DT p = pos.word.load(std::memory_order_relaxed);
+            while (true) {
+                if (length(p) <= 1) return {nullptr, true};
+                ST old_head = ST(p);
+                DT next = DT(((p >> offset) << offset) | ST(ST(p) + 1));
+                bool success = pos.word.compare_exchange_strong(p, next, std::memory_order_acquire, std::memory_order_relaxed);
+                if (success) break;
+                if (ST(p) != old_head) return {nullptr, length(p) <= 1};
+            }
+            Job* job = deq[head(p)].load(std::memory_order_relaxed);
+            deq[head(p)].store(nullptr, std::memory_order_relaxed);
+            return {job, length(p) == 2};
+        #endif
     }
 };
 
+struct Scheduler;
+extern inline Scheduler& get_scheduler() noexcept;
+
 struct alignas (4096) Scheduler {
-    using DQ = internal::Deque<uint8_t, uint16_t, 256>;
+    #if defined(__aarch64__)
+        using DQ = internal::Deque<uint32_t, uint64_t, 256>;
+    #else
+        using DQ = internal::Deque<uint8_t, uint16_t, 256>;
+    #endif
     uint8_t padding[2048];
     std::vector<DQ> deques;
     std::vector<std::thread> spawned_threads;
@@ -104,48 +149,71 @@ struct alignas (4096) Scheduler {
     alignas (128) uint64_t num_threads;
     inline static thread_local uint64_t thread_id = UINT64_MAX;
     inline static thread_local uint64_t dice = UINT64_MAX;
+    inline static constinit thread_local DQ* my_deque = nullptr;
 
-    uint64_t roll_dice() {
+    [[gnu::noinline]] uint64_t roll_dice() {
         dice ^= dice << 13; dice ^= dice >> 7; dice ^= dice << 17;
         uint64_t victim = dice % (num_threads - 1);
         return victim + (victim >= thread_id);
     }
-    void go_sleep() {
+    [[gnu::always_inline]] void go_pause() {
+        #if !defined(TOGGLE_TREE_STD_FALLBACK) && defined(__x86_64__)
+            __builtin_ia32_pause();
+        #endif
+        #if !defined(TOGGLE_TREE_STD_FALLBACK) && defined(__aarch64__)
+            for (int k = 0; k < 8; k++) { asm volatile("isb"); }
+        #endif
+    }
+    [[gnu::noinline]] void go_nap() { std::this_thread::sleep_for(std::chrono::microseconds(10)); }
+    [[gnu::noinline]] void go_sleep() {
         auto epoch = wait_flag.load(std::memory_order_relaxed);
         num_awake.fetch_sub(1, std::memory_order_release);
         std::atomic_wait_explicit(&wait_flag, epoch, std::memory_order_relaxed);
         num_awake.fetch_add(1, std::memory_order_relaxed);
     }
-    void may_wake_others() {
+    [[gnu::noinline]] void may_wake_others() {
         if (num_awake.load(std::memory_order_acquire) != num_threads) {
             wait_flag.fetch_add(1, std::memory_order_relaxed);
             std::atomic_notify_all(&wait_flag);
         };
     }
+    [[gnu::noinline]] void steal_while_waiting_for(std::atomic<bool>& flag) noexcept {
+        for (uint64_t i = 0; !flag.load(std::memory_order_acquire); i++) {
+            auto [job, empty] = deques[roll_dice()].pop_top();
+            if (!empty) { may_wake_others(); };
+            if (job != nullptr) { job->execute(); i = 0; }
+            else { go_pause(); }
+            if (i == 2560) { i = 0; go_nap(); }
+        }
+    }
+    [[gnu::noinline]] static void init_cold() noexcept { get_scheduler(); }
+    [[gnu::noinline]] static void wake_cold() noexcept { get_scheduler().may_wake_others(); }
+    [[gnu::noinline]] static void steal_cold(std::atomic<bool>& flag) noexcept { get_scheduler().steal_while_waiting_for(flag); }
 
     Scheduler(): finished_flag(false) {
         auto env_p = std::getenv("TOGGLE_NUM_WORKERS");
         num_threads = env_p ? uint64_t(std::stoi(env_p)) : uint64_t(std::thread::hardware_concurrency());
         deques = std::vector<DQ>(num_threads);
         wait_flag = 0; num_awake = num_threads; num_exits = 0;
-        thread_id = 0; dice = UINT64_MAX;
+        thread_id = 0; dice = UINT64_MAX; my_deque = &deques[0];
         for (uint64_t tid = 1; tid < num_threads; tid++) {
             spawned_threads.emplace_back([&, tid]() {
-                thread_id = tid; dice = tid;
+                thread_id = tid; dice = tid; my_deque = &deques[tid];
                 auto start_time = std::chrono::steady_clock::now(); bool had_job = false;
                 for (uint64_t i = 0; !finished_flag.load(std::memory_order_relaxed); i++) {
                     auto [job, empty] = deques[roll_dice()].pop_top();
                     if (!empty) { may_wake_others(); };
                     if (job != nullptr) { job->execute(); i = 0; had_job = true; }
-                    if (i == num_threads * 200) {
+                    else { go_pause(); }
+                    if (i == 2560) {
                         i = 0;
                         auto now = std::chrono::steady_clock::now();
                         if (had_job) { start_time = now; had_job = false; }
-                        if (now - start_time > std::chrono::microseconds{10000}) {
+                        if (now - start_time > std::chrono::seconds{3}) {
                             go_sleep();
                             start_time = std::chrono::steady_clock::now();
                         }
-                        else std::this_thread::sleep_for(std::chrono::nanoseconds(num_threads * 200));
+                        else go_nap();
                     }
                 }
                 num_exits.fetch_add(1, std::memory_order_relaxed);
@@ -158,25 +226,15 @@ struct alignas (4096) Scheduler {
         for (uint64_t i = 1; i < num_threads; i++) spawned_threads[i - 1].join();
     }
 
-    void steal_while_waiting_for(std::atomic<bool>& flag) noexcept {
-        for (uint64_t i = 0; !flag.load(std::memory_order_acquire); i++) {
-            auto [job, empty] = deques[roll_dice()].pop_top();
-            if (!empty) { may_wake_others(); };
-            if (job != nullptr) { job->execute(); i = 0; }
-            #ifndef TOGGLE_TREE_WEAK_MEMORY
-                if (i >= num_threads * 200) { __builtin_ia32_pause(); }
-            #endif
-        }
-    }
-
     template <class LF, class RF>
-    void parallel_do(LF&& lf, RF&& rf) noexcept {
-        JobImpl<RF> right_job(rf);
-        auto [in_deque, first] = deques[thread_id].push_bottom(&right_job);
-        if (first) { may_wake_others(); };
+    static void parallel_do(LF&& lf, RF&& rf) noexcept {
+        if (my_deque == nullptr) [[unlikely]] { init_cold(); }
+        JobImpl<RF> right_job(std::forward<RF>(rf));
+        auto [in_deque, first] = my_deque->push_bottom(&right_job);
+        if (first) { wake_cold(); }
         lf();
-        if (!in_deque || deques[thread_id].pop_bottom()) { rf(); }
-        else { steal_while_waiting_for(right_job.done); }
+        if (!in_deque || my_deque->pop_bottom()) { right_job.f(); }
+        else { steal_cold(right_job.done); }
     }
 
     template <class F>
@@ -184,20 +242,13 @@ struct alignas (4096) Scheduler {
         if (end - start <= granularity) { for (uint64_t i = start; i < end; i++) { f(i); } return; }
         uint64_t mid = start + (end - start) / 2 + is_outer * (end - start) / 16;
         parallel_do(
-            [&]() { parallel_for(start, mid, f, granularity, 0); },
-            [&]() { parallel_for(mid, end, f, granularity, 0); }
+            [this, start, mid, granularity, &f]() { parallel_for(start, mid, f, granularity, 0); },
+            [this, mid,   end, granularity, &f]() { parallel_for(mid,   end, f, granularity, 0); }
         );
     }
 };
 
 extern inline Scheduler& internal_get_scheduler() noexcept { static Scheduler scheduler; return scheduler; }
-extern inline Scheduler& get_scheduler() noexcept {
-    static thread_local Scheduler* scheduler = []() noexcept {
-        Scheduler* s = &internal_get_scheduler();
-        if (Scheduler::thread_id >= s->num_threads) std::abort();
-        return s;
-    }();
-    return *scheduler;
-}
+extern inline Scheduler& get_scheduler() noexcept { static thread_local Scheduler* const scheduler = &internal_get_scheduler(); return *scheduler; }
 
 }} // namespace internal & toggle

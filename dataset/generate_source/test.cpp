@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
         cc_label[s] = toggle::find(cc_label, s);
     }, 1024);
     auto sorted_label = toggle::Array<uint32_t>(cc_label);
-    toggle::sample_sort(sorted_label);
+    toggle::parallel_sort(sorted_label);
     auto run_start = toggle::scan<toggle::max, uint32_t(0)>(0, G.n(), [&](uint64_t i) {
         return (i == 0 || sorted_label[i] != sorted_label[i - 1]) ? uint32_t(i) : 0u;
     });
