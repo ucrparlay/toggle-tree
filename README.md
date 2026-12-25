@@ -37,8 +37,8 @@ This is a header-only C++ library. You may add `include/` to the include path wh
 
 Standard: C++20
 
-When `TOGGLE_TREE_WEAK_MEMORY` is defined, the library can be built on any architecture.
-It is by default disabled on Linux (x86_64) with GCC/Clang, where Toggle Tree can then have an ideal theoretic bound under the BMI2 instruction set.
+When `TOGGLE_TREE_STD_FALLBACK` is defined, the library can be built on any architecture.
+It is by default disabled on Linux (x86_64/aarch64) with GCC/Clang, where Toggle Tree can then have an ideal theoretic bound under the BMI2/SVE2 instruction set.
 
 When `TOGGLE_TREE_USE_PARLAY` is defined, [parlaylib](https://github.com/cmuparlay/parlaylib) can be used as the scheduler,
 Since different schedulers can not exist in the mean time, this option is for those who want to use Toggle Tree together with parlaylib primitives.

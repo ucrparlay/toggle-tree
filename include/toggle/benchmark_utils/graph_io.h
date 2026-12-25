@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <fstream>
 #include <ios>
@@ -22,7 +23,7 @@
 #include "../primitives/pack.h"
 #include "../primitives/random.h"
 #include "../primitives/sort.h"
-#ifndef TOGGLE_TREE_WEAK_MEMORY
+#ifndef TOGGLE_TREE_STD_FALLBACK
     #include <fcntl.h>
     #include <sys/mman.h>
     #include <sys/stat.h>
@@ -44,14 +45,13 @@ namespace internal {
 
 template <class Graph>
 void fill_edges_from_file(Graph& G, char* edge_data, bool file_weighted) {
+    auto read_u32 = [edge_data](uint64_t i) noexcept { uint32_t x; std::memcpy(&x, edge_data + i * sizeof(x), sizeof(x)); return x; };
     if (!file_weighted && !Graph::weighted) {
-        uint32_t* src = reinterpret_cast<uint32_t*>(edge_data);
-        toggle::parallel_for(0, G.m_, [&](uint64_t i){ G.out_edges[i] = src[i]; }, 1024);
+        toggle::parallel_for(0, G.m_, [&](uint64_t i){ G.out_edges[i] = read_u32(i); }, 1024);
     }
     else if (!file_weighted && Graph::weighted) {
-        uint32_t* src = reinterpret_cast<uint32_t*>(edge_data);
         constexpr uint32_t one = std::is_floating_point_v<typename Graph::weight_type> ? 0x3F800000 : 1;
-        toggle::parallel_for(0, G.m_, [&](uint64_t i){ G.out_edges[i] = toggle::glue32(one, src[i]); }, 1024);
+        toggle::parallel_for(0, G.m_, [&](uint64_t i){ G.out_edges[i] = toggle::glue32(one, read_u32(i)); }, 1024);
     }
     else if (file_weighted && !Graph::weighted) {
         uint64_t* src = reinterpret_cast<uint64_t*>(edge_data);
@@ -209,7 +209,7 @@ void make_sorted(Offsets& offsets, Edges& edges, uint64_t n) {
 
 template <class Graph>
 void read_binary_format(Graph& G, std::string filename) {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         using edge_type = typename Graph::edge_type;
         std::ifstream in(filename.c_str(), std::ios::binary);
         if (!in) { std::cerr << "Error: Failed in opening file " << filename << "\n"; std::abort(); }

@@ -10,7 +10,7 @@ namespace toggle {
 
 template <class T>
 constexpr T atomic_read(T& address) noexcept {
-    #if defined(TOGGLE_TREE_WEAK_MEMORY)
+    #if defined(TOGGLE_TREE_STD_FALLBACK)
         return std::atomic_ref<T>(address).load(std::memory_order_relaxed);
     #else
         return address;
@@ -19,7 +19,7 @@ constexpr T atomic_read(T& address) noexcept {
 
 template <class T>
 constexpr void atomic_write(T& address, auto value) noexcept {
-    #if defined(TOGGLE_TREE_WEAK_MEMORY)
+    #if defined(TOGGLE_TREE_STD_FALLBACK)
         std::atomic_ref<T>(address).store(value, std::memory_order_relaxed);
     #else
         address = value;
@@ -28,7 +28,7 @@ constexpr void atomic_write(T& address, auto value) noexcept {
 
 template <class T>
 constexpr bool compare_and_swap(T& address, T& old_value, auto new_value) noexcept {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).compare_exchange_strong(old_value, T(new_value), std::memory_order_relaxed, std::memory_order_relaxed);
     #else
         if constexpr (std::is_floating_point_v<T>) {
@@ -44,7 +44,7 @@ template <class T>
 constexpr bool compare_and_set(T& address, auto old_value, auto new_value) noexcept {
     T old = T(old_value);
     if (atomic_read(address) != old) return false;
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).compare_exchange_strong(old, T(new_value), std::memory_order_relaxed, std::memory_order_relaxed);
     #else
         if constexpr (std::is_floating_point_v<T>) {
@@ -58,7 +58,7 @@ constexpr bool compare_and_set(T& address, auto old_value, auto new_value) noexc
 
 template <class T>
 constexpr T fetch_and_add(T& address, auto value) noexcept {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).fetch_add(T(value), std::memory_order_relaxed);
     #else
         return __atomic_fetch_add(&address, T(value), __ATOMIC_RELAXED);
@@ -67,7 +67,7 @@ constexpr T fetch_and_add(T& address, auto value) noexcept {
 
 template <class T>
 constexpr T fetch_and_sub(T& address, auto value) noexcept {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).fetch_sub(T(value), std::memory_order_relaxed);
     #else
         return __atomic_fetch_sub(&address, T(value), __ATOMIC_RELAXED);
@@ -76,7 +76,7 @@ constexpr T fetch_and_sub(T& address, auto value) noexcept {
 
 template <class T>
 constexpr T fetch_and_or(T& address, auto value) noexcept {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).fetch_or(T(value), std::memory_order_relaxed);
     #else
         return __atomic_fetch_or(&address, T(value), __ATOMIC_RELAXED);
@@ -85,7 +85,7 @@ constexpr T fetch_and_or(T& address, auto value) noexcept {
 
 template <class T>
 constexpr T fetch_and_and(T& address, auto value) noexcept {
-    #ifdef TOGGLE_TREE_WEAK_MEMORY
+    #ifdef TOGGLE_TREE_STD_FALLBACK
         return std::atomic_ref<T>(address).fetch_and(T(value), std::memory_order_relaxed);
     #else
         return __atomic_fetch_and(&address, T(value), __ATOMIC_RELAXED);

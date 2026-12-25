@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 #include "../parallel/parallel.h"
 
 namespace toggle {
@@ -17,8 +18,8 @@ std::remove_cv_t<decltype(Identity)> reduce(uint64_t start, uint64_t end, F&& f,
     uint64_t mid = start + (end - start) / 2;
     T left, right;
     toggle::parallel_do(
-        [&]() { left  = reduce<Combine, Identity>(start, mid, f, granularity); },
-        [&]() { right = reduce<Combine, Identity>(mid,   end, f, granularity); }
+        [start, mid, granularity, &left,  &f]() { left  = reduce<Combine, Identity>(start, mid, f, granularity); },
+        [mid,   end, granularity, &right, &f]() { right = reduce<Combine, Identity>(mid,   end, f, granularity); }
     );
     return Combine(left, right);
 }
